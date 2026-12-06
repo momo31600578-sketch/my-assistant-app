@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>My AI秘書</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <style>
+    body { font-family: -apple-system, sans-serif; background: #f4f6f9; margin: 0; padding: 16px; color: #1e293b; }
+    .status { text-align: center; padding: 8px; border-radius: 8px; font-size: 14px; font-weight: bold; margin-bottom: 16px; }
+    .online { background: #dcfce7; color: #166534; }
+    .offline { background: #fee2e2; color: #991b1b; }
+    .card { background: #fff; padding: 16px; border-radius: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 16px; }
+    h2 { font-size: 16px; margin: 0 0 10px 0; }
+    textarea { width: 100%; height: 80px; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 16px; box-sizing: border-box; }
+    button, .file-btn { display: block; width: 100%; padding: 12px; margin-top: 10px; background: #2563eb; color: #fff; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; text-align: center; box-sizing: border-box; cursor: pointer; }
+    .file-btn { background: #059669; }
+    input[type="file"] { display: none; }
+    .queue-item { font-size: 13px; padding: 8px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; }
+    .log { font-size: 13px; color: #475569; margin-top: 8px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+
+  <div id="netStatus" class="status online">🟢 オンライン</div>
+
+  <div class="card">
+    <h2>📅 予定を登録（キーボードの音声入力OK）</h2>
+    <textarea id="calendarInput" placeholder="例：明日の15時から〇〇社と面接"></textarea>
+    <button onclick="addCalendarTask()">予定を保存 / 送信</button>
+  </div>
+
+  <div class="card">
+    <h2>🧾 レシートを撮影して家計簿へ</h2>
+    <label class="file-btn">
+      📷 カメラを起動 / 写真を選ぶ
+      <input type="file" id="receiptInput" accept="image/*" capture="environment" onchange="addReceiptTask(event)">
+    </label>
+  </div>
+
+  <div class="card">
+    <h2>⏳ 未送信キュー（<span id="queueCount">0</span>件）</h2>
+    <div id="queueList"></div>
+    <button style="background:#64748b;" onclick="syncQueue()">手動で今すぐ同期</button>
+    <div id="logArea" class="log"></div>
+  </div>
+
+<script>
+  // === 設定エリア ===
+  const GAS_URL = 'ここにSTEP1のウェブアプリURL';
+  const APP_SECRET = '自分だけの合言葉1234';
+
+  // Service Worker登録
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js');
+  }
+
+  // IndexedDB 初期化（オフライン保存用）
+  let db;
+  const req = indexedDB.open('AssistantDB', 1);
+  req.onupgradeneeded = (e) => {
+    db = e.target.result;
+    db.createObjectStore('tasks', { keyPath: 'id', autoIncrement: true });
+  };
+  req.onsuccess = (e) => {
+    db = e.target.result;
+    renderQueue();
+    if (navigator.onLine) syncQueue();
+  };
+
+  // オンライン・オフライン監視
+  function updateNetStatus() {
+    const el = document.getElementById('netStatus');
+    if (navigator.onLine) {
+      el.textContent = '🟢 オンライン（自動同期OK）';
+      el.className = 'status online';
+      syncQueue(); // ネット復帰した瞬間に自動送信！
+    } else {
+      el.textContent = '🔴 オフライン（端末に一時保存します）';
+      el.className = 'status offline';
+    }
+  }
+  window.addEventListener('online', updateNetStatus);
+  window.addEventListener('offline', updateNetStatus);
+  updateNetStatus();
+
+  // タスクをDBに保存
+  function saveTask(task) {
+    const tx = db.transaction('tasks', 'readwrite');
+    tx.objectStore('tasks').add(task);
+    tx.oncomplete = () => {
+      renderQueue();
+      if (navigator.onLine) syncQueue();
+    };
+  }
+
+  // ① 予定タスク追加
+  function addCalendarTask() {
+    const input = document.getElementById('calendarInput');
+    const text = input.value.trim();
+    if (!text) return;
+    saveTask({ type: 'calendar', text: text, label: '📅 ' + text });
+    input.value = '';
+  }
+
+  // ② レシートタスク追加（画像を軽くリサイズして保存）
+  function addReceiptTask(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxW = 1024;
+        const scale = Math.min(1, maxW / img.width);
+        canvas.width = img.width * scale;
+        canvas.height = img.height * scale;
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        const base64 = canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
+        saveTask({ type: 'receipt', imageBase64: base64, mimeType: 'image/jpeg', label: '🧾 レシート写真 (' + new Date().toLocaleTimeString() + ')' });
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
+  // 未送信キューの画面表示
+  function renderQueue() {
+    if (!db) return;
+    const tx = db.transaction('tasks', 'readonly');
+    tx.objectStore('tasks').getAll().onsuccess = (e) => {
+      const items = e.target.result;
+      document.getElementById('queueCount').textContent = items.length;
+      document.getElementById('queueList').innerHTML = items.map(i => `<div class="queue-item"><span>${i.label}</span><span>待機中</span></div>`).join('');
+    };
+  }
+
+  // 自動同期処理（GASへ送信）
+  let isSyncing = false;
+  async function syncQueue() {
+    if (!db || !navigator.onLine || isSyncing) return;
+    isSyncing = true;
+
+    const tx = db.transaction('tasks', 'readonly');
+    tx.objectStore('tasks').getAll().onsuccess = async (e) => {
+      const items = e.target.result;
+      for (const item of items) {
+        try {
+          addLog('送信中: ' + item.label);
+          const payload = { ...item, secret: APP_SECRET };
+          const res = await fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain' }, // GASのCORS回避用
+            body: JSON.stringify(payload)
+          });
+          const json = await res.json();
+          if (json.status === 'ok') {
+            addLog('✅ ' + json.message);
+            deleteTask(item.id);
+          } else {
+            addLog('❌ エラー: ' + json.message);
+          }
+        } catch (err) {
+          addLog('⚠️ 通信エラー（次回再試行します）');
+          break;
+        }
+      }
+      isSyncing = false;
+      renderQueue();
+    };
+  }
+
+  function deleteTask(id) {
+    const tx = db.transaction('tasks', 'readwrite');
+    tx.objectStore('tasks').delete(id);
+  }
+
+  function addLog(msg) {
+    const log = document.getElementById('logArea');
+    log.textContent = msg + '\n' + log.textContent;
+  }
+</script>
+</body>
+</html>

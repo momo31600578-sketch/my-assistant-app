@@ -1,0 +1,8 @@
+{
+  "name": "My AI秘書",
+  "short_name": "AI秘書",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#2563eb"
+}
